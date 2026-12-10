@@ -137,6 +137,84 @@ the traffic:
   storage, so they scale, deploy and fail independently. That boundary is the part that
   doesn't change.
 
+## Observability: logs, metrics and read-only on-call access
+
+Migration [0012](../packages/db/migrations/0012_observability.sql). Built so an operator, or
+an on-call tool such as an investigating agent, can answer "what broke, and since when?" from
+one read-only connection.
+
+### Structured logs with correlation ids
+
+- **Both services write the same JSON shape:** `ts`, `level`, `service`
+  (`api`, `cron`, `web`, `worker`), `message`, the correlation ids `request_id`, `project_id`,
+  `video_id` and `job_id`, and free-form `attrs`.
+- **The API:**
+  - Every request gets an id: the caller's `X-Request-Id` if it is well formed, otherwise a
+    new UUID, returned as `X-Request-Id`.
+  - Every request writes one `request` entry with route, status, duration and error code.
+  - Routes are normalised (`/v1/videos/:id`), so query strings (where a publishable key may
+    travel) and user-written path text never reach the log.
+  - Handlers log through a request-scoped logger, so their warnings carry the same ids.
+- **The worker:** every entry about a job carries its `job_id`, `video_id` and `project_id`.
+  The `video_id` is what links the API's upload calls to the worker's processing of that video.
+- **Where they go:** warnings and errors to stdout (Vercel's log view, Docker), and every entry
+  at info or above to `reelplane.logs`.
+
+### Why the log store is a Postgres table
+
+- **No new service.** Vercel keeps a free project's runtime logs only briefly, and a hosted log
+  store would be one more account and free tier to keep within. The database is already
+  there, and operators already query it, so the logs sit next to the jobs and events they
+  explain.
+- **Bounded.** `write_logs()` caps each field (message 500 characters, attrs 4 KB) and trims
+  rather than rejects, so one bad entry never loses a batch. `prune_logs()` keeps 7 days and at
+  most ~200k rows (tens of MB). It runs after the worker's cleanup job and in the daily cron.
+- **Cheap on the request path.** The API buffers entries and writes them after the response
+  (`after()`), so concurrent requests share one insert. The worker flushes every 2 s.
+- **Trade-off: logs share fate with the database.** When Postgres is unreachable:
+  - The worker keeps up to 5,000 entries and writes them, with their original times, once it
+    is back.
+  - The API drops its entries (a serverless function can't hold them) and reports the loss on
+    stdout, at most once a minute.
+
+  At larger scale, logs move to a dedicated store (Loki, ClickHouse) fed from stdout, and the
+  table becomes a short summary.
+
+### Metric views
+
+Views in the `oncall` schema, in 5-minute windows over the last 24 hours. Every window is
+listed, with zeros when it was quiet, because silence is a signal too:
+
+| View                  | What                                                                                    |
+| --------------------- | --------------------------------------------------------------------------------------- |
+| `metrics_uploads_5m`  | uploads started, completed, rejected, success rate; videos published or failed          |
+| `metrics_jobs_5m`     | jobs queued, claimed, retried, succeeded, dead; p50 transcode speed; p95 job time, wait |
+| `metrics_playback_5m` | views, p50/p95 time to first frame, rebuffers per view, player errors                   |
+| `metrics_requests_5m` | per route: requests, 4xx, 429, 5xx, p50/p95 duration (from the access log)              |
+| `health_now`          | one row: queue depth and oldest job, expired leases, worker and cleanup age, webhooks   |
+| `connections`         | connections by application and state, lock waits, oldest transaction, the limit         |
+
+### `oncall_reader`: read-only by construction
+
+- **It can use the `oncall` schema and nothing else.** That schema holds views over an
+  allowlist of tables and columns, plus the metric views. The role has no access to the
+  `reelplane` schema at all, so it can't reach API key hashes, webhook secrets or URLs, upload
+  tokens, original filenames, viewer and reporter ids, the auth tables, or any table added
+  later.
+- **No writes:** it has no write privilege anywhere.
+- **Login-time limits on top:**
+  - read-only transactions;
+  - a 5 s statement timeout;
+  - a 30 s idle-in-transaction timeout;
+  - at most 5 connections.
+- **It has no login until an operator sets a password** (docs/LAUNCH-CHECKLIST.md, Afterwards).
+- **Tests** check every forbidden table and write, and that no `oncall` column is named like a
+  secret.
+- **The views read across projects** (they run with their owner's rights, bypassing RLS),
+  which is the point of an operator's view. Who may read them is decided by one grant.
+- **Text in these views is data written by users** (video titles, error messages, log lines).
+  A tool that feeds it to a language model must treat it as data, never as instructions.
+
 ## Hardening (Phase 7)
 
 ### Rate limits on every route, counted in Postgres
