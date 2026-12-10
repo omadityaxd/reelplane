@@ -1,6 +1,7 @@
 import type { FeedPage } from "@reelplane/sdk-core";
 import { demoProjectId } from "@/lib/server/demo.ts";
 import { firstFeedPage } from "@/lib/server/endpoints/feeds.ts";
+import { serverLogger } from "@/lib/server/logger.ts";
 import { appDeps } from "@/lib/server/routes.ts";
 import { DemoFeed } from "./demo-feed.tsx";
 
@@ -16,7 +17,7 @@ async function initialPage(): Promise<FeedPage | null> {
     if (!projectId) return null;
     return (await firstFeedPage(appDeps(), projectId, { kind: "latest" }, FIRST_PAGE)) as FeedPage;
   } catch (error) {
-    console.error("[demo] server-rendering the first feed page failed", error);
+    serverLogger("web").error("server-rendering the first feed page failed", { error });
     return null;
   }
 }

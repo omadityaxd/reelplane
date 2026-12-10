@@ -17,6 +17,7 @@ import type { AppDeps } from "../deps.ts";
 import { endpoint } from "../endpoint.ts";
 import { ApiError } from "../errors.ts";
 import { inlinePlaylists } from "../feeds/inline.ts";
+import { consoleLogger, type Logger } from "../log.ts";
 import { clientAddress, RULES } from "../rate-limit.ts";
 import { parseBody } from "../uploads/schemas.ts";
 
@@ -84,6 +85,7 @@ async function inlineFirst(
   items: PublicFeedVideo[],
   videos: FeedVideo[],
   storage: ObjectStorage,
+  log: Logger,
 ): Promise<PublicFeedVideo[]> {
   const [first, ...rest] = items;
   const video = videos[0];
@@ -93,7 +95,7 @@ async function inlineFirst(
     if (!playlists) return items;
     return [{ ...first, playback: { ...first.playback, inline: { playlists } } }, ...rest];
   } catch (error) {
-    console.error("[feeds] inlining the first video's playlists failed", error);
+    log.warn("inlining the first video's playlists failed", { videoId: video.id, error });
     return items;
   }
 }
@@ -139,6 +141,7 @@ export async function firstFeedPage(
       page.videos.map((video) => serializeFeedVideo(video, deps.storage, false)),
       page.videos,
       deps.storage,
+      deps.log ?? consoleLogger,
     ),
     nextCursor: page.nextCursor,
   };
@@ -152,7 +155,7 @@ export async function firstFeedPage(
  */
 export const getFeedPage = endpoint(
   { allow: ["publishable", "secret"], rateLimit: RULES.feed },
-  async ({ request, auth, deps, params }) => {
+  async ({ request, auth, deps, params, log }) => {
     const feed = parseFeed(params.feed ?? "");
     const query = parseBody(feedQuerySchema, Object.fromEntries(new URL(request.url).searchParams));
     const explain = query.explain !== undefined;
@@ -175,7 +178,7 @@ export const getFeedPage = endpoint(
       });
       const items = page.videos.map((video) => serializeFeedVideo(video, deps.storage, explain));
       const body = {
-        data: query.cursor ? items : await inlineFirst(items, page.videos, deps.storage),
+        data: query.cursor ? items : await inlineFirst(items, page.videos, deps.storage, log),
         nextCursor: page.nextCursor,
       };
       feedCache.set(cacheKey, body, FEED_CACHE_TTL_MS);
