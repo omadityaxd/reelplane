@@ -63,6 +63,13 @@ export {
   resolvePepper,
 } from "./keys.ts";
 export {
+  LOG_BATCH_SIZE,
+  type LogEntry,
+  type LogLevel,
+  pruneLogs,
+  writeLogs,
+} from "./logs.ts";
+export {
   type CleanupReport,
   type GarbageItem,
   runCleanup,
