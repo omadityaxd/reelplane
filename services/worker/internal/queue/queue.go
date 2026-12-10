@@ -595,6 +595,16 @@ func (q *Queue) RunCleanup(ctx context.Context, every, demoMaxAge time.Duration)
 	return report, nil
 }
 
+// PruneLogs deletes log entries past retention (7 days, ~200k rows; migration 0012) and returns
+// how many it deleted. Called after the cleanup job, so at most once per its interval.
+func (q *Queue) PruneLogs(ctx context.Context) (int, error) {
+	var deleted int
+	if err := q.pool.QueryRow(ctx, `select reelplane.prune_logs()`).Scan(&deleted); err != nil {
+		return 0, fmt.Errorf("prune logs: %w", err)
+	}
+	return deleted, nil
+}
+
 // Seen records that a worker is alive, for the app's "uploads are waiting" status.
 func (q *Queue) Seen(ctx context.Context) error {
 	if _, err := q.pool.Exec(ctx, `select reelplane.worker_seen()`); err != nil {
