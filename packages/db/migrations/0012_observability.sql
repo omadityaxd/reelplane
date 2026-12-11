@@ -137,20 +137,46 @@ create index playback_events_created_brin on reelplane.playback_events using bri
 -- ---------------------------------------------------------------------------
 -- The read-only role
 -- ---------------------------------------------------------------------------
+-- Roles are cluster-wide, and parallel test runs migrate several databases at once, so this
+-- changes only what isn't already set and retries if another migration touches the role at
+-- the same moment ("tuple concurrently updated").
+--
+-- No login until an operator gives it a password (docs/LAUNCH-CHECKLIST.md). Applied at
+-- login, as defence in depth: read-only transactions, short statements, few sessions.
 do $$
+declare
+  wanted text[] := array[
+    'default_transaction_read_only=on',
+    'statement_timeout=5s',
+    'idle_in_transaction_session_timeout=30s',
+    'search_path=oncall'];
 begin
-  if not exists (select 1 from pg_roles where rolname = 'oncall_reader') then
-    -- No login until an operator gives it a password (see docs/DEPLOY.md).
-    create role oncall_reader nologin;
-  end if;
+  for attempt in 1..10 loop
+    begin
+      if not exists (select 1 from pg_roles where rolname = 'oncall_reader') then
+        create role oncall_reader nologin connection limit 5;
+      end if;
+      if (select rolconnlimit from pg_roles where rolname = 'oncall_reader') <> 5 then
+        alter role oncall_reader connection limit 5;
+      end if;
+      if not coalesce((select s.setconfig @> wanted
+                         from pg_db_role_setting s join pg_roles r on r.oid = s.setrole
+                        where r.rolname = 'oncall_reader' and s.setdatabase = 0), false) then
+        alter role oncall_reader set default_transaction_read_only = on;
+        alter role oncall_reader set statement_timeout = '5s';
+        alter role oncall_reader set idle_in_transaction_session_timeout = '30s';
+        alter role oncall_reader set search_path = oncall;
+      end if;
+      return;
+    exception when others then
+      if attempt = 10 then
+        raise;
+      end if;
+      perform pg_sleep(0.05 * attempt);
+    end;
+  end loop;
 end
 $$;
--- Defence in depth, applied at login: read-only transactions, short statements, few sessions.
-alter role oncall_reader connection limit 5;
-alter role oncall_reader set default_transaction_read_only = on;
-alter role oncall_reader set statement_timeout = '5s';
-alter role oncall_reader set idle_in_transaction_session_timeout = '30s';
-alter role oncall_reader set search_path = oncall;
 
 create schema oncall;
 revoke all on schema oncall from public;
