@@ -145,6 +145,10 @@ func Transcode(ctx context.Context, ffmpeg string, plan EncodePlan, duration tim
 	var stderr strings.Builder
 	cmd.Stderr = &limitedWriter{w: &stderr, remaining: 8 << 10}
 	if err := proc.Start(cmd); err != nil {
+		// A deadline that passes before FFmpeg starts is still the deadline, not a start failure.
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
 		return fmt.Errorf("start ffmpeg: %w", err)
 	}
 	readProgress(stdout, duration, onProgress)
