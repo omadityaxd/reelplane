@@ -1,7 +1,9 @@
 package worker_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -9,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -183,6 +186,80 @@ func (p slowProcessor) Run(ctx context.Context, job *queue.Job, _ func(int)) (qu
 		return queue.Result{Prefix: prefix, MasterKey: prefix + "/master.m3u8", DurationMs: 1000, Width: 720, Height: 1280}, nil
 	case <-ctx.Done():
 		return queue.Result{}, ctx.Err()
+	}
+}
+
+// logBuffer collects JSON log lines from concurrent goroutines.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) lines(t *testing.T) []map[string]any {
+	t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(b.buf.String()), "\n") {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func find(lines []map[string]any, prefix string) map[string]any {
+	for _, line := range lines {
+		if msg, _ := line["msg"].(string); strings.HasPrefix(msg, prefix) {
+			return line
+		}
+	}
+	return nil
+}
+
+func TestAShutdownMidJobIsLoggedWithTheJobAndItsRelease(t *testing.T) {
+	db := testdb.New(t, "reelplane_test_worker_shutdown_log")
+	seed := db.SeedJob(t, "", 5)
+	processor := &blockingProcessor{}
+	logs := &logBuffer{}
+	log := slog.New(slog.NewJSONHandler(logs, nil))
+	w := worker.New(newQueue(db, "w", 10*time.Second), processor, storage.Dir{Root: t.TempDir()}, fastOpts, log)
+
+	runUntil(t, w, 10*time.Second, processor.started.Load)
+
+	lines := logs.lines(t)
+	requested := find(lines, "shutdown requested: finishing the current job")
+	if requested == nil || requested["job_id"] != seed.JobID || requested["grace"] != "300ms" {
+		t.Fatalf("shutdown line = %v, want one naming job %s and the grace period", requested, seed.JobID)
+	}
+	if find(lines, "released job back to the queue") == nil {
+		t.Fatal("no release line")
+	}
+	stopped := find(lines, "worker stopped")
+	if stopped == nil || stopped["reason"] != "shutdown requested" || stopped["clean"] != true {
+		t.Fatalf("stopped line = %v, want reason and clean=true", stopped)
+	}
+}
+
+func TestAnIdleShutdownIsLogged(t *testing.T) {
+	db := testdb.New(t, "reelplane_test_worker_idle_shutdown")
+	logs := &logBuffer{}
+	log := slog.New(slog.NewJSONHandler(logs, nil))
+	w := worker.New(newQueue(db, "w", 10*time.Second), &blockingProcessor{}, storage.Dir{Root: t.TempDir()}, fastOpts, log)
+	started := time.Now()
+
+	runUntil(t, w, 5*time.Second, func() bool { return time.Since(started) > 150*time.Millisecond })
+
+	if find(logs.lines(t), "shutdown requested: no job in progress") == nil {
+		t.Fatal("no shutdown line for an idle worker")
 	}
 }
 
