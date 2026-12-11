@@ -49,7 +49,7 @@ Then create the schema:
 pnpm prod:migrate
 ```
 
-- [ ] **Check:** it prints `Applied: 0001_init, … 0011_claim_counter`.
+- [ ] **Check:** it prints `Applied: 0001_init, … 0012_observability`.
 - [ ] **Check:** Dashboard → **SQL Editor** →
       `select rolname from pg_roles where rolname like 'reelplane%';` returns `reelplane_api`
       and `reelplane_worker`.
@@ -318,3 +318,16 @@ Then I report the results.
   are kept), in the worker's container, without re-transcoding.
 - **Supabase pauses a free project after 7 days without activity,** and a paused project means
   the demo is down. Opening the demo or the dashboard counts as activity.
+- **Read-only access for on-call tools (optional).** `oncall_reader` (migration 0012) sees only
+  the `oncall` schema's views, read-only, with a 5 s statement timeout; it has no login until
+  you give it a password. In the **SQL Editor**, with a newly generated password:
+
+  ```sql
+  alter role oncall_reader with login password '<a new random password>';
+  ```
+
+  Its connection string is the **Session pooler** URI with the user changed to
+  `oncall_reader.<project-ref>` (the part after `postgres.` in your own pooler user) and that
+  password. TLS is verified as for every other connection. To revoke it:
+  `alter role oncall_reader nologin;`. The views and what each column hides are described in
+  docs/ARCHITECTURE.md (Observability).

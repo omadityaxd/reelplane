@@ -127,6 +127,11 @@ below, with its impact and the fix I'd make.
 
 ## Operations
 
+- **Logs share fate with the database** (`reelplane.logs`, see ARCHITECTURE.md, Observability).
+  While Postgres is unreachable, the API's entries are dropped (it reports how many on stdout,
+  at most once a minute), and the worker holds up to 5,000 and writes them once it is back.
+  Warnings and errors always reach stdout too. Fix at scale: ship stdout to a dedicated log
+  store.
 - **Supabase pauses free projects** after 7 days without activity; the local project was paused
   when this list was written. A paused project means the live demo is down. Something has to use
   it at least weekly, or it moves to a paid plan.

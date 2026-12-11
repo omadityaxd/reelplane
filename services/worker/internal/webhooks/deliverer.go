@@ -59,7 +59,7 @@ func (d *Deliverer) Run(stop context.Context) {
 	for stop.Err() == nil {
 		sent, err := d.DeliverDue(stop)
 		if err != nil && stop.Err() == nil {
-			d.log.Error("webhook delivery", "err", err)
+			d.log.Error("webhook delivery", "error", err)
 		}
 		if sent == 0 || err != nil {
 			select {
@@ -189,7 +189,7 @@ func (d *Deliverer) record(ctx context.Context, item delivery, result outcome) e
 		if err != nil {
 			return fmt.Errorf("record webhook success: %w", err)
 		}
-		d.log.Info("webhook delivered", "delivery", item.id, "event", item.eventType, "status", result.status, "ms", durationMs)
+		d.log.Info("webhook delivered", "delivery_id", item.id, "event", item.eventType, "status", result.status, "ms", durationMs)
 		return nil
 	}
 
@@ -206,8 +206,8 @@ func (d *Deliverer) record(ctx context.Context, item delivery, result outcome) e
 	if err != nil {
 		return fmt.Errorf("record webhook failure: %w", err)
 	}
-	d.log.Warn("webhook failed", "delivery", item.id, "event", item.eventType, "attempt", item.attempt,
-		"state", state, "retry_in", retryIn.Round(time.Second), "err", result.err)
+	d.log.Warn("webhook failed", "delivery_id", item.id, "event", item.eventType, "attempt", item.attempt,
+		"state", state, "retry_in", retryIn.Round(time.Second), "error", result.err)
 	return nil
 }
 

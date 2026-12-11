@@ -3,6 +3,7 @@ import { createStorage, type ObjectStorage } from "@reelplane/storage";
 import { db } from "./db.ts";
 import type { AppDeps } from "./deps.ts";
 import { apiKeyPepperFromEnv } from "./env.ts";
+import { serverLogger } from "./logger.ts";
 import { PostgresRateLimiter } from "./rate-limit.ts";
 import { DEFAULT_UPLOAD_LIMITS } from "./uploads/limits.ts";
 
@@ -27,5 +28,6 @@ export function appDeps(): AppDeps {
     storage: globalForStorage.reelplaneStorage,
     limits: DEFAULT_UPLOAD_LIMITS,
     rateLimiter: new PostgresRateLimiter(db(), rateLimitScale()),
+    log: serverLogger("api"),
   };
 }

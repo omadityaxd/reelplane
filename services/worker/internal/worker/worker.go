@@ -99,7 +99,8 @@ func (w *Worker) pollDelay(idle int) time.Duration {
 }
 
 func (w *Worker) handle(stop context.Context, job *queue.Job) {
-	log := w.log.With("job", job.ID, "video", job.VideoID, "attempt", job.Attempt)
+	log := w.log.With("job_id", job.ID, "video_id", job.VideoID, "project_id", job.ProjectID,
+		"attempt", job.Attempt)
 	log.Info("processing job")
 	jobCtx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
@@ -228,10 +229,15 @@ func (w *Worker) cleanup(stop context.Context) {
 			w.log.Warn("aborting an abandoned upload failed", "key", upload.Key, "error", err)
 		}
 	}
+	pruned, err := w.queue.PruneLogs(stop)
+	if err != nil && stop.Err() == nil {
+		w.log.Warn("pruning old logs failed", "error", err)
+	}
 	w.log.Info("cleanup", "demo_videos_deleted", report.DemoVideosDeleted,
 		"abandoned_uploads_deleted", report.AbandonedUploadsDeleted,
 		"idempotency_keys_deleted", report.IdempotencyKeysDeleted,
-		"rate_limit_windows_deleted", report.RateLimitWindowsDeleted)
+		"rate_limit_windows_deleted", report.RateLimitWindowsDeleted,
+		"logs_pruned", pruned)
 }
 
 func (w *Worker) discard(prefix string, log *slog.Logger) {

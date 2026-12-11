@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -171,6 +172,22 @@ func TestCancellingTheContextStopsFFmpeg(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed > 10*time.Second {
 		t.Errorf("cancellation took %s", elapsed)
+	}
+}
+
+// A deadline can pass before FFmpeg even starts (a very short budget on a busy machine). The
+// error must still be the deadline's cause, not a bare "start ffmpeg" failure, so the job
+// records why it is retried.
+func TestADeadlineBeforeFFmpegStartsReportsItsCause(t *testing.T) {
+	requireFFmpeg(t)
+	cause := errors.New("encoding took longer than 1ms")
+	ctx, cancel := context.WithTimeoutCause(context.Background(), time.Nanosecond, cause)
+	defer cancel()
+	<-ctx.Done()
+	dir := t.TempDir()
+	plan := EncodePlan{Input: filepath.Join(dir, "missing.mp4"), OutDir: dir, Rungs: PlanLadder(1080, 1920, 30), Rate: Rate{"30/1", 30}}
+	if err := Transcode(ctx, "ffmpeg", plan, time.Second, nil); !errors.Is(err, cause) {
+		t.Fatalf("Transcode = %v, want the deadline's cause", err)
 	}
 }
 

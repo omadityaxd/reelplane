@@ -38,6 +38,9 @@ jobs:
           --health-retries 30
     env:
       DATABASE_URL: postgres://reelplane:reelplane@localhost:54320/reelplane
+      # The worker tests' FFmpeg (see "Install FFmpeg" below).
+      FFMPEG_ASSET: v7.1.4-3/jellyfin-ffmpeg_7.1.4-3_portable_linux64-gpl.tar.xz
+      FFMPEG_SHA256: cab9ff40a47e4232d231e4eb7e4e85fabfeec56c6905266bc94291fc0881f83f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,14 +60,28 @@ jobs:
           cache-dependency-path: services/worker/go.sum
 
       # The worker's tests transcode real clips. Ubuntu's FFmpeg (6.1) lacks options they use
-      # (-display_rotation is 7.0+), so use a static 9.0 build, the version used in development.
-      - name: Install FFmpeg 9.0
+      # (-display_rotation is 7.0+). Production's worker image runs Debian trixie's FFmpeg 7.1,
+      # so CI uses a 7.1 static build: Jellyfin's portable build from a fixed, versioned release
+      # (permanent, unlike BtbN's "latest" and dated builds, which are deleted after a few
+      # weeks), checked against its SHA-256 and cached. To update: pick a new release on
+      # github.com/jellyfin/jellyfin-ffmpeg and change both lines below (the SHA-256 is shown
+      # next to the asset, or run `sha256sum` on it).
+      - name: Cache FFmpeg
+        id: ffmpeg-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ env.FFMPEG_ASSET }}-${{ env.FFMPEG_SHA256 }}
+      - name: Install FFmpeg 7.1
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
         run: |
-          curl -fsSL -o ffmpeg.tar.xz \
-            https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz
+          curl -fsSL --retry 3 -o ffmpeg.tar.xz \
+            "https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/${FFMPEG_ASSET}"
+          echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | sha256sum --check --strict
           mkdir -p "$RUNNER_TEMP/ffmpeg"
-          tar -xJf ffmpeg.tar.xz -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
-          echo "$RUNNER_TEMP/ffmpeg/bin" >> "$GITHUB_PATH"
+          tar -xJf ffmpeg.tar.xz -C "$RUNNER_TEMP/ffmpeg"
+          rm ffmpeg.tar.xz
+      - run: echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
       - run: ffmpeg -hide_banner -version | head -1
 
       - name: Migrate the database

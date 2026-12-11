@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/omadityaxd/reelplane/services/worker/internal/config"
+	"github.com/omadityaxd/reelplane/services/worker/internal/logstore"
 	"github.com/omadityaxd/reelplane/services/worker/internal/media"
 	"github.com/omadityaxd/reelplane/services/worker/internal/pipeline"
 	"github.com/omadityaxd/reelplane/services/worker/internal/queue"
@@ -47,7 +48,9 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("configuration: %w", err)
 	}
-	log := newLogger(cfg.LogFormat)
+	stdout := newHandler(cfg.LogFormat)
+	identity := []any{"service", "worker", "worker_id", cfg.WorkerID}
+	log := slog.New(stdout).With(identity...)
 
 	// SIGTERM (docker stop, Kubernetes, HF Spaces) and Ctrl-C both trigger graceful shutdown.
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -60,6 +63,20 @@ func run() error {
 		return err
 	}
 	defer pool.Close()
+
+	// From here on, info and above also go to the log store (reelplane.logs). Its own write
+	// failures go to stdout only. Stopped (and flushed) before the pool closes.
+	logs := logstore.New(logstore.PoolWriter{Pool: pool}, logstore.Options{
+		OnError: func(err error) { log.Warn("log store write failed", "error", err) },
+	})
+	log = slog.New(logs.Handler(stdout, slog.LevelInfo)).With(identity...)
+	storeCtx, stopStore := context.WithCancel(context.Background())
+	var storing sync.WaitGroup
+	storing.Go(func() { logs.Run(storeCtx) })
+	defer func() {
+		stopStore()
+		storing.Wait()
+	}()
 
 	store, err := storage.NewS3(cfg.Storage)
 	if err != nil {
@@ -98,11 +115,15 @@ func run() error {
 	return w.Run(stop)
 }
 
-func newLogger(format string) *slog.Logger {
+func newHandler(format string) slog.Handler {
 	if format == "json" {
-		return slog.New(slog.NewJSONHandler(os.Stdout, nil))
+		return slog.NewJSONHandler(os.Stdout, nil)
 	}
-	return slog.New(slog.NewTextHandler(os.Stdout, nil))
+	return slog.NewTextHandler(os.Stdout, nil)
+}
+
+func newLogger(format string) *slog.Logger {
+	return slog.New(newHandler(format)).With("service", "worker")
 }
 
 func runReposter(args []string) error {
