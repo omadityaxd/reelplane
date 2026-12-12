@@ -48,6 +48,8 @@ type Worker struct {
 	store     storage.Store
 	opts      Options
 	log       *slog.Logger
+	// The job being processed (nil when idle), for the shutdown log line.
+	current atomic.Pointer[queue.Job]
 }
 
 func New(q *queue.Queue, processor Processor, store storage.Store, opts Options, log *slog.Logger) *Worker {
@@ -61,6 +63,9 @@ func New(q *queue.Queue, processor Processor, store storage.Store, opts Options,
 // ShutdownGrace to finish; if it does not, it is released back to the queue.
 func (w *Worker) Run(stop context.Context) error {
 	w.log.Info("worker started", "worker", w.queue.WorkerID())
+	// Said the moment the signal arrives, so a deliberate stop (docker stop, a deploy,
+	// maintenance) is never mistaken for a crash: a crash logs nothing.
+	defer context.AfterFunc(stop, w.logShutdownRequested)()
 	lastReap := time.Time{}
 	idle := 0
 	for stop.Err() == nil {
@@ -87,8 +92,20 @@ func (w *Worker) Run(stop context.Context) error {
 		idle = 0
 		w.handle(stop, job)
 	}
-	w.log.Info("worker stopped", "worker", w.queue.WorkerID())
+	w.log.Info("worker stopped", "worker", w.queue.WorkerID(), "reason", "shutdown requested",
+		"clean", true)
 	return nil
+}
+
+func (w *Worker) logShutdownRequested() {
+	args := []any{"worker", w.queue.WorkerID(), "grace", w.opts.ShutdownGrace.String()}
+	if job := w.current.Load(); job != nil {
+		args = append(args, "job_id", job.ID, "video_id", job.VideoID, "project_id", job.ProjectID)
+		w.log.Info("shutdown requested: finishing the current job within the grace period, "+
+			"or releasing it to the queue", args...)
+		return
+	}
+	w.log.Info("shutdown requested: no job in progress", args...)
 }
 
 // pollDelay backs off while idle (up to 5x the poll interval) with jitter, so an idle fleet
@@ -102,6 +119,8 @@ func (w *Worker) handle(stop context.Context, job *queue.Job) {
 	log := w.log.With("job_id", job.ID, "video_id", job.VideoID, "project_id", job.ProjectID,
 		"attempt", job.Attempt)
 	log.Info("processing job")
+	w.current.Store(job)
+	defer w.current.Store(nil)
 	jobCtx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 
